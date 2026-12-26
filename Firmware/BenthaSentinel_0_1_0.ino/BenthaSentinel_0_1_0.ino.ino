@@ -347,11 +347,169 @@ void updateRollingStatistics(float temp, float rh) {
 
 }
 
+
+// =============================================
 // EWMA FILTER
+// ==============================================
+
+// Updates the Exponentially Weighted Moving Average.
+//
+// EWMA reduces short-term flunctuations in sensor readings
+// by combining the current measurement with the previous
+// filtered value.
+//
+// Formula:
+// EWMA(t) = alpha * X(t) + (1-alpha) * EWMA(t-1)
+//
+// X(t) represents the latest temperature measurement.
+void updateEWMA(float newTemperature) {
+
+  // If no previous EWMA value exists, initiliaze the
+  // filter using the first valid temperature measurement.
+  if (isnan(environment.ewmaTemperature)) {
+
+    environment.ewmaTemperature =
+      newTemperature;
+  } else {
+
+    // Apply the EWMA smoothing formula.
+    environment.ewmaTemperature =
+      (EWMA_ALPHA * newTemperature) +
+      ((1.0 - EWMA_ALPHA) *
+      environment.ewmaTemperature);
+
+  }
+
+}
+
+// ======================================
+// CUSUM ANOMALY DETECTION
+// ======================================
 
 
+// Detects sustained positive or negative deviations
+// in temperature measurements.
+//
+// A two-sided CUSUM detector is used:
+// - positive CUSUM monitors upward deviations.
+// - Negative CUSUM monitors downward deviations.
+//
+// This implementation detects unusual temperature
+// behaviour. It does not independently prove that a
+// cybersecurity attack has occurred.
+void detectTemperatureAnomaly(float temp) {
+
+  // Anomaly detection cannot proceed until an EWMA
+  // reference value has been initialized.
+  if (isnan(environment.ewmaTemperature)) {
+    return;
+  }
+
+  // Calculate the difference between the current
+  // temperature and the EWMA reference.
+  float residual =
+    temp - environment.ewmaTemperature;
+
+    // Update the positive cumulative deviation
+    // max() prevents the accumulated value from becoming negative.
+    cusumPositive = 
+      max(0.0f, cusumPositive + residual - CUSUM_K);
+
+    // Update the negative cumulative deviation.
+    // This detects sustained downward temperature shifts.
+    cusumNegative = 
+      max(0.0f, cusumNegative - residual - CUSUM_K);
+
+    // Preserve the previous detection state so the firmware
+    // can identify when an anomaly changes from inactive
+    // to active.
+
+    bool previousState = anomalyDetected;
+
+    // Declare an anomaly if either cumulative deviation
+    // exceeds the configured threshhold.
+    anomalyDetected =
+      (cusumPositive > CUSUM_THRESHOLD) ||
+      (cusumNegative > CUSUM_THRESHOLD);
+
+      // Increment the anomaly event counter only when a new
+      // anomaly is detected, rather than on every reading
+      // while the anomaly condition remains active.
+      if (anomalyDetected && !previousState) {
+        diagnostic.anomalyCount++;
+      }
+
+      // Limit the cumulative values to prevent unlimited
+      // accumulation and keep their numerical range bounded.
+      cusumPositive = min(cusumPositive, 10.0f);
+      cusumNegative = min(cusumNegative, 10.0f);
+
+}
   
+// ============================================
+// SENSOR VALIDATION
+// ============================================
 
+// Checks whether acquired sensor measurements are valid.
+//
+// Validation prevent missing, non-numeric or out-or-range
+// readings from entering the analytis engine.
+bool validateReading(float temp, float rh){
+
+  // Reject NaN values, which can indicate sensor failures.
+  if (isnan(temp) || isnan(rh)) {
+    return false;
+  }
+
+  // Check the supported DHT22 temperature range.
+  if (temp < -40.0 || temp > 80.0) {
+    return false;
+  }
+
+  // Reject humidity readings outside the accepted range.
+  if (rh < 0.1 || rh > 100.0) {
+    return false;
+  }
+
+  // The reading passed all configured validation checks.
+  return true;
+}
+
+// =================================================
+// SENSOR ACQUISITION ENGINE
+// =================================================
+
+// Responsible for collecting enviromental measurements,
+// validating them and updating the processing engines.
+//
+// This function forms the main data acquisition pipeline.
+void acquireEnvironmentalData() {
+
+  // Request a temperature measurement from the DHT22.
+  float newTemperature = dht.readTemperature();
+
+  // Request a relative humidity measurement.
+  float newHumidity = dht.readHumidity();
+
+  // Validate both measurements before processing them.
+  if (!validateReading(
+      newTemperature,
+      newHumidiy
+  )) {
+    // Record the failed acquisition attempt.
+    diagnostics.sensorErrors++;
+
+    // Mark the current sensor state as invalid.
+    environment.valid = false;
+
+    // Exit without passing invalid data into analytics.
+    return;
+  }
+
+  // Run anomaly detection against the existing EWMA
+  // reference before updating the reference with this sample.
+  detectTemperatureAnomaly(newTemperature);
+}
 
 
 
