@@ -6,7 +6,7 @@
 #include <math.h> // Provides mathematical functions such as logarithms and NAN checks
 
 // ====================================
-/// BENTHA SENTINEL 2.0
+// BENTHA SENTINEL 2.0
 // ADVANCED EDGE INTELLIGENCE FIRMWARE
 // VERSION: 0.2.0
 // PLATFORM: ESP32-S3
@@ -57,7 +57,7 @@
 #define OLED_SCL 9
 
 // GPIO connected to DHT22 sensor's data pin
-#define DHT-PIN 4
+#define DHT_PIN 4
 
 // Identifies the connected sensor as a DHT22.
 #define DHT_TYPE DHT22
@@ -117,7 +117,7 @@ const int WINDOW_SIZE = 20;
 // Creates an OLED display object using configured
 // screen dimensions, I2C interface and reset configuration.
 Adafruit_SSD1306 display(
-  SCREENWIDTH,
+  SCREEN_WIDTH,
   SCREEN_HEIGHT,
   &Wire,
   OLED_RESET
@@ -188,7 +188,7 @@ EnvironmentalData environment;
 // These values help monitor sensor reliability,
 // Sytem operation and anomaly detection activity.
 
-struct SystemDiagnosis {
+struct SystemDiagnostics {
 
   // Number of sensor acquisition attempts that failed
   // validation or returned invalid data
@@ -196,7 +196,7 @@ struct SystemDiagnosis {
 
 
   // Total number of successfully accepted sensor readings
-  unsigned long successfulReading = 0;
+  unsigned long successfulReadings = 0;
 
   // Millisecond timestamp recorded during system startup.
   unsigned long bootTime = 0;
@@ -237,7 +237,7 @@ SystemDiagnostics diagnostics;
 // Accumulates positive temperature deviations.
 float cusumPositive = 0.0;
 
-// Accumulatesnegative temperature deviations.
+// Accumulates negative temperature deviations.
 float cusumNegative = 0.0;
 
 // Represents the current anomaly detection state.
@@ -436,7 +436,7 @@ void detectTemperatureAnomaly(float temp) {
       // anomaly is detected, rather than on every reading
       // while the anomaly condition remains active.
       if (anomalyDetected && !previousState) {
-        diagnostic.anomalyCount++;
+        diagnostics.anomalyCount++;
       }
 
       // Limit the cumulative values to prevent unlimited
@@ -452,7 +452,7 @@ void detectTemperatureAnomaly(float temp) {
 
 // Checks whether acquired sensor measurements are valid.
 //
-// Validation prevent missing, non-numeric or out-or-range
+// Validation prevent missing, non-numeric or out-of-range
 // readings from entering the analytis engine.
 bool validateReading(float temp, float rh){
 
@@ -494,7 +494,7 @@ void acquireEnvironmentalData() {
   // Validate both measurements before processing them.
   if (!validateReading(
       newTemperature,
-      newHumidiy
+      newHumidity
   )) {
     // Record the failed acquisition attempt.
     diagnostics.sensorErrors++;
@@ -509,7 +509,543 @@ void acquireEnvironmentalData() {
   // Run anomaly detection against the existing EWMA
   // reference before updating the reference with this sample.
   detectTemperatureAnomaly(newTemperature);
+
+  // Store the latest accepted temperature.
+  environment.temperature = newTemperature;
+
+  // Store the latest accepted relative humidity.
+  environment.humidity = newHumidity;
+  
+  // Calculate the dew point using new measurements.
+  environment.dewPoint = 
+    calculateDewPoint(
+      newTemperature,
+      newHumidity
+    );
+
+    // Calculate the heat index using the DHT library.
+    // The third argument is false because temperature
+    // is supplied in degrees Celcius, not Fahrenheit.
+    environment.heatIndex =
+      dht.computeHeatIndex(
+        newTemperature,
+        newHumidity,
+        false
+      );
+
+      // ------------------ MINIMUM TEMPERATURE -------------------
+      
+
+      // Initialize the minimum value on the first valid sample,
+      // or replace it whenever a lower temperature is observed.
+      if (isnan(environment.minTemperature) ||
+        newTemperature < environment.minTemperature) {
+          
+          environment.minTemperature =
+            newTemperature;
+      }
+
+      // ------------------- MAXIMUM TEMPERATURE --------------------
+
+      // Initialize the maximum value on the first valid sample,
+      // or replace it whenever a higher temperature is observed.
+      if (isnan(environment.maxTemperature) ||
+        newTemperature > environment.maxTemperature) {
+
+        environment.maxTemperature =
+          newTemperature;
+        }
+
+        // Update the rolling temperature and humidity averages.
+        updateRollingStatistics(
+          newTemperature,
+          newHumidity
+        );
+
+        // Update the exponentially weighted temperature average.
+        updateEWMA(newTemperature);
+
+        // Mark the latest sensor data as valid
+
+        environment.valid = true;
+
+        // Record the time at which this valid reading was received.
+        environment.lastUpdate = millis();
+
+        // Increase the successful acquisition counter.
+        diagnostics.successfulReadings++;
+
+        // Confirm that the sensor has produced at least
+        // one valid reading since system startup.
+        diagnostics.sensorInitialized = true;
 }
+
+// ============================================
+// SYSTEM HEALTH ENGINE
+// ============================================
+
+// Evaluates whether the sensor data is sufficiently recent
+// and whether the latest acquisition was valid.
+//
+// This is a basic operational health check, not a complete
+// cybersecurity or hardware integrity assessment.
+
+void evaluateSystemHealth() {
+
+  // A reading is fresh if:
+  // 1. At least one valid reading has been received.
+  // 2. Its age is less than SENSOR_TIMEOUT.
+  bool sensorFresh =
+    diagnostics.sensorInitialized &&
+    (millis() - environment.lastUpdate <
+    SENSOR_TIMEDOUT);
+
+    // The system is healthy only when the reading is fresh
+    // and the latest acquisition is marked valid.
+    diagnostics.systemHealthy =
+      sensorFresh &&
+      environment.valid;
+}
+
+
+// ===================================================
+// OLED USER INTERFACE
+// ===================================================
+
+// Draws the common heading used by all OLED pages.
+//
+// The function clears the display, prints the system name,
+// draws a horizontal separator and prints the page title.
+// This avoids repeating the same dispaly code on every page.
+void drawHeader(const char* title) {
+
+  // Clear the OLED's drawing buffer.
+  display.clearDisplay();
+
+  // Set the text size to the stantdard small font.
+  display.setTextSize(1);
+
+  // Set the text colour to white.
+  display.setTextColor(SSD1306_WHITE);
+
+  // Position the cursor at the top-left corner.
+  display.setCursor(0, 0);
+
+  // Display the system identity.
+  display.print("BENTHA SENTINEL 2.0");
+
+  // Draw a horizontal separator below the system heading.
+  display.drawLine(
+    0, 11, 127, 11,
+    SSD1306_WHITE
+  );
+
+  // Position the cursor below the separator.
+  display.setCursor(0, 15);
+
+  // Display the title of the current page.
+  display.println(title);
+
+}
+
+
+// ====================================================
+// PAGE 1: LIVE ENVIRONMENT
+// ====================================================
+
+// Displays real-time environmental measurements.
+//
+// This is the primary monitoring page for user.
+void pageEnvironment() {
+
+  // Draw the common page header.
+  drawHeader("LIVE ENVIRONMENT");
+
+  // Check whether the sensor is currently considered healthy.
+  if (!diagnostics.systemHealthy) {
+
+    // Inform the user that valid sensor data is unavailable.
+    display.setCursor(0, 30);
+    display.println("SENSER UNAVAILABLE");
+
+    // Suggest checking the sensor connection.
+
+    display.setCursor(0, 45);
+    display.println("CHECK SENSOR");
+  } else {
+    
+    // Display the current temperature.
+    display.setCursor(0, 29);
+    display.print("TEMP: ");
+    display.print(environment.temperature, 1);
+    display.print("C");
+
+    // Display the current relative humidity.
+    display.setCursor(0, 44);
+    display.print("HUMIDITY: ");
+    display.print(environment.humidity, 1);
+    display.print(" %");
+  }
+    // Display the completed drawing buffer to THE OLED.
+   display.display();
+
+}
+
+// ===============================================
+// PAGE 2: ENVIRONEMENT INTELLIGENCE
+// ===============================================
+
+// Display calculated environmental indicators.
+//
+// Unlike raw sensor readings, these values are delived
+// locally by ESP32-S3 using mathematical processing.
+void pageAnalytics() {
+    // Draw common page header.
+  drawHeader("EDGE ANALYTICS");
+
+  // Display analytical values only when sensor data is healthy.
+  if (diagnostics.systemHealthy) {
+
+    // Display the calculated dew point.
+    display.setCursor(0, 27);
+    display.print("DEW POINT: ");
+    display.print(environment.dewPoint, 1);
+    display.println("C");
+
+    // Display the estimated heat index.
+    display.setCursor(0, 40);
+    display.print("HEAT INDEX: ");
+    display.print(environment.heatIndex, 1);
+    display.println(" C");
+
+    // Display the exponentially weighted temperature average.
+    display.setCursor(0, 53);
+    display.print("EWMA: ");
+    display.print(environment.ewmaTemperature, 1);
+    display.println(" C");
+
+  } else {
+
+    // Indicate that valid measurements are not currently available.
+    display.setCursor(0, 35);
+    display.println("WAITING FOR DATA");
+
+  }
+  // Refresh the physical OLED display.
+  display.display();
+
+}
+
+
+// ===========================================
+// PAGE 3: STATISTICAL INTELLIGENCE
+// ===========================================
+
+// Present statistical summaries derived from the
+// rolling sample buffer and historical measurements.
+
+void pageStatistics() {
+
+  // Draw the common page header.
+  drawHeader("STATISTICAL ENGINE");
+
+  // Position the cursor for the average temperature.
+  display.setCursor(0, 26);
+  display.print("AVG TEMP: ");
+
+  // Check weather the rolling buffer contains valid samples.
+  if (historyCount > 0) {
+
+    // Display the average temperature to one decimal place.
+    display.print(
+      environment.averageTemperature, 1
+    );
+
+    display.println(" C");
+
+  } else {
+
+    // Display a placeholder when no samples are available.
+    display.println("--");
+  }
+
+  // Display the minimum and maximum observed temperatures.
+  display.setCursor(0, 39);
+  display.print("MIN: ");
+
+  // Display the minimum temperature if initialized.
+  if (!isnan(environment.minTemperature)) {
+    display.print(environment.minTemperature, 1);
+  } else {
+    display.print("--");
+  }
+
+  display.print(" MAX: ");
+
+  // Display the maximum temperature if initialized.
+  if (!isnan(environment.maxTemperature)) {
+    display.println(environment.maxTemperature, 1);
+  } else {
+    display.println("--");
+  }
+
+  // Display the total number of successful sensor readings.
+  display.setCursor(0, 53);
+  display.print("SAMPLES: ");
+  display.println(diagnostics.successfulReadings);
+
+  // Send the statistics page to the OLED.
+  display.display();
+
+}
+
+// ===================================================
+// PAGE 4: SECURITY AND SYSTEM MONITORING
+// ===================================================
+
+// Display the device identity and anomaly monitoring state.
+//
+// IMPORTANT:
+// The current anomaly detector monitors temperature shifts.
+// It does not yet identify unauthorized network commands,
+// replay attacks, malicious firmware or other cyberattacks.
+
+void pageSecurity() {
+  
+  // Draw the common page header.
+  drawHeader("SYSTEM MONITOR");
+
+  // Display the unique device identifier.
+  display.setCursor(0, 25);
+  display.print("DEVICE: ");
+  display.println(DEVICE_ID);
+
+  // Display the current anomaly detection state.
+  display.setCursor(0, 37);
+  display.print("ANOMALY: ");
+
+  display.println(
+    anomalyDetected ? "DETECTED" : "NORMAL"
+  );
+
+  // Display the number of anomaly events and sensor errors.
+  display.setCursor(0, 49);
+  display.print("EVENTS: ");
+  display.print(diagnostics.anomalyCount);
+
+  display.print(" ERR: ");
+  display.println(diagnostics.sensorErrors);
+
+  // Refresh the OLED display
+  display.display();
+
+}
+
+// ===============================================
+// PAGE 5: HARDWARE DIAGNOSTICS
+// ===============================================
+
+// Displays selected ESP32-S3 hardware and runtime metrics.
+//
+// This page helps monitor the operational state of
+// the embedded device.
+void pageDiagnostics() {
+
+  // Draw the common page header.
+  drawHeader("HARDWARE DIAGNOSTICS");
+
+  // Retrieve and display the ESP32 chip model
+  display.setCursor(0, 24);
+  display.print("CHIP: ");
+  display.println(ESP.getChipModel());
+
+  // Display currently available heap memory in bytes.
+  // This is useful for observing memory consumption.
+  display.setCursor(0, 36);
+  display.print("HEAP: ");
+  display.print(ESP.getFreeHeap());
+  display.println(" B");
+
+  // Calculate system uptime in seconds.
+  // Uptime is measured from the boot timestamp.
+  display.setCursor(0, 48);
+  display.print("UPTIME: ");
+  display.print(
+    (millis() - diagnostics.bootTime) / 1000
+  );
+  display.println(" SEC");
+
+  // Transfer the diagnostics page to OLED.
+  display.display();
+
+}
+
+// ===================================================
+// DISPLAY MANAGER
+// ===================================================
+
+// Controls automatic navigation between the five OLED pages.
+//
+// Each page is displayed for PAGE_INTERVAL milliseconds.
+// The modulo operation ensures that the page sequence
+// continuosly repeats from page zero to page four.
+void updateDisplay() {
+
+  // Determine the current page using elapsed uptime.
+  // Dividing the PAGE_INTERVAL produces a page time slot.
+  // Modulo 5 restricts the result to five available pages.
+  unsigned long page =
+    (millis() / PAGE_INTERVAL) % 5;
+
+  // Select the appropriate display function.
+  switch(page) {
+
+    // Page 1: Current environmental measurements.
+    case 0:
+      pageEnvironment();
+      break;
+
+    // Page 2: Calculated environmental intelligence.
+    case 1:
+      pageAnalytics();
+      break;
+
+    // Page 3: Rolling statistics and historical extremes.
+    case 2:
+      pageStatistics();
+      break;
+    // Page 4: Device identity and anomaly monitoring.
+    case 3:
+      pageSecurity();
+      break;
+
+    // page 5: Hardware and runtime diagnostics.
+    case 4:
+      pageDiagnostics();
+      break;
+
+
+  }
+
+}
+
+
+// =====================================================
+// SYSTEM INITIALIZATION
+// =====================================================
+
+// setup() executes once whenever the ESP32-S3 powers on
+// or restarts.
+//
+// It initializes the system hardware and prepares the
+// sensor and display for normal operation.
+void setup() {
+
+  // Record the initial system uptime.
+  diagnostics.bootTime = millis();
+
+  // initialize the I2C interface using the configured
+  // ESP32-S3 SDA and SCL GPIO pins.
+  Wire.begin(OLED_SDA, OLED_SCL);
+
+  // Initialize the SSD1306 OLED controller.
+  // If initialization fails, the firmware enters a safe
+  // halt rather than attempting normal display operations.
+  if (!display.begin(
+      SSD1306_SWITCHCAPVCC,
+      OLED_ADDRESS
+    )) {
+
+    // OLED unavailable: stop normal execution.
+    // The system remains halted until reset or power cycle.
+    while(true) {
+      delay(1000);
+    }
+
+  }
+
+  // Initialize the DHT22 sensor interface.
+  dht.begin();
+
+  // Display the intialization heading.
+  drawHeader("INITIALIZING");
+
+  // Display the edge intelligence startup message.
+  display.setCursor(0, 30);
+  display.println("EDGE INTELLIGENCE");
+
+  // Inform the user that the system is starting.
+  display.setCursor(0, 45);
+  display.println("STARTING SYSTEM...");
+
+  // Render the initialization screen on the OLED.
+  display.display();
+
+  // Allow time for the startup message to be visible.
+  delay(2000);
+                                                                         
+}
+
+// =======================================
+// MAIN NON-BLOCKING EXECUTION ENGINE
+// =======================================
+
+// loop() executes repeatedly after setup() completes.
+//
+// It schedule sensor acquisition, system health checks
+// and OLED updates using millis() instead of using long
+// delays between normal operations.
+//
+// This makes the main execution flow more responsive
+// and easier to extend with additional processing tasks.
+void loop() {
+
+  // Capture the current millisecond uptime.
+  unsigned long now = millis();
+
+  // -------------SENSOR ACQUISITION SCHEDULER --------
+
+  // Check whether the configured sensor interval has elapsed.
+  // Unsigned substraction also makes this timing pattern
+  // safe across millis() counter rollover.
+
+  if (now - diagnostics.lastSensorRead >=
+      SENSOR_INTERVAL) {
+
+    // Record the time of this acquisition attempt.
+    diagnostics.lastSensorRead = now;
+
+    // Record the time of this acquisition attempt.
+    diagnostics.lastSensorRead = now;
+
+    // Acquire, validate and process sensor measurements.
+    acquireEnvironmentalData();
+  }
+
+  // ------------ HEALTH MONITORING ------------------
+  // Evaluate whether the latest sensor data is valid
+  // and recent enough to be considered healthy.
+  evaluateSystemHealth();
+
+  // ----------- OLED REFRESH SCHEDULER --------------------
+
+  // Checks whether it is time to refresh the OLED.
+  if (now - diagnostics.lastDisplayUpdate >=
+      DISPLAY_INTERVAL) {
+
+      // Record the most recent display refresh time.
+      diagnostics.lastDisplayUpdate = now;
+
+      // Select and render the current OLED information page.
+      updateDisplay();
+      } 
+
+}
+
+
+
+
+
 
 
 
